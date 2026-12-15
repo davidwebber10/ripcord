@@ -16,7 +16,7 @@ import RipcordCore
             item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
             manager.onChange = { [weak self] in self?.menu() }
             menu()
-            try server.start { request in manager.handle(request) }
+            try server.start { request in await manager.handle(request) }
         } catch {
             FileHandle.standardError.write(Data("Ripcord could not start. \(error)\n".utf8))
             NSApp.terminate(nil)
@@ -46,6 +46,9 @@ import RipcordCore
             add("Check access again", #selector(checkAccess))
             list.addItem(.separator())
         }
+        if active == nil && !coordinator.launching && !coordinator.paused && !needsAccess {
+            add("Open Skydive", #selector(launch))
+        }
         if active?.mode == .report { add("Show QA report", #selector(show)) }
         if active != nil { add("Stop waiting…", #selector(cancelWait)) }
         add(coordinator.paused ? "Resume requests" : "Pause new requests", #selector(pause))
@@ -68,6 +71,17 @@ import RipcordCore
             }
         }
     }
+    @objc private func launch() {
+        Task { @MainActor [weak self] in
+            do { try await self?.coordinator?.launchSkydive() }
+            catch {
+                let alert = NSAlert()
+                alert.messageText = "Couldn’t open Skydive"
+                alert.informativeText = String(describing: error)
+                alert.runModal()
+            }
+        }
+    }
     @objc private func checkAccess() { menu() }
     @objc private func show() { coordinator?.showWindow() }
     @objc private func pause() { coordinator?.togglePause() }
@@ -87,6 +101,7 @@ import RipcordCore
         if confirmCancellation() { coordinator?.cancelFromUI() }
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if coordinator?.launching == true { return .terminateCancel }
         if coordinator?.currentJob != nil {
             guard confirmCancellation() else { return .terminateCancel }
             coordinator?.cancelFromUI()

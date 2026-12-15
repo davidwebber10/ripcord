@@ -6,7 +6,7 @@ Use HTTP/1.1 over the Unix domain socket at `~/.ripcord/api.sock`. The socket ha
 
 ## Submit a check
 
-Start Ripcord and open Skydive in text mode. From the project root, run the following in one shell. Save the request key so a retry can recover the existing job.
+Start Ripcord. After the initial text-mode setup, submitting a job opens Skydive if needed. From the project root, run the following in one shell. Save the request key so a retry can recover the existing job.
 
 ```sh
 socket="$HOME/.ripcord/api.sock"
@@ -46,12 +46,21 @@ curl --unix-socket "$socket" "http://localhost/v1/jobs/$job/report"
 | Method | Path | Success |
 | --- | --- | --- |
 | GET | `/v1/status` | `200` with version, pause status, launcher state and active job ID when occupied |
+| POST | `/v1/skydive/launch` | Empty body. Returns `200` with launcher status. Opens the composer without submitting a prompt or restarting a running instance. |
 | POST | `/v1/jobs` | `202` for a new ticket, `200` for an existing request key with the same parameters |
 | GET | `/v1/jobs/{id}` | `200` with a job ticket |
 | GET | `/v1/jobs/{id}/report` | `200` with UTF-8 Markdown, or `409` if no report exists |
 | POST | `/v1/jobs/{id}/cancel` | `200` with the ticket. A terminal ticket stays unchanged. |
 
 Cancelling ends the Ripcord wait and discards the unsaved form. If Skydive is still operating, use its own **Stop Skydive** control.
+
+### Opening the composer without submitting work
+
+```sh
+curl --unix-socket "$HOME/.ripcord/api.sock" -X POST http://localhost/v1/skydive/launch
+```
+
+The launcher looks only in known installation locations and verifies the installed app’s code signature before launching. The endpoint takes no path, arguments or prompt. It shares the same desktop reservation as jobs and refuses to interrupt a task or replace an existing draft. `GET /v1/status` does not open Skydive.
 
 ## Job fields
 
@@ -64,7 +73,7 @@ The request body is a JSON object. Use `Content-Type: application/json` with a k
 | `mode` | string | `report` by default. `task` skips the report window. |
 | `report_format` | string | Optional format or rubric up to 8,000 UTF-8 bytes in report mode. |
 | `timeout_seconds` | integer | 30 through 3,600, default 600. Measures time from ticket creation. |
-| `fresh_session` | boolean | Defaults to false. True requests a normal relaunch of idle Skydive with an empty editor. It resets the Skydive session. |
+| `fresh_session` | boolean | Defaults to false. True resets an existing idle session with an empty editor. A closed app opens once regardless of this flag. |
 
 The report text is limited to 128 KiB and saved as plain UTF-8, with leading and trailing whitespace trimmed and one trailing newline. Treat it as untrusted output.
 

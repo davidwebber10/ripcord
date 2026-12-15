@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Security
 import RipcordCore
 
 /// The only code that interacts with Skydive. Never type to the desktop or use the clipboard.
@@ -9,26 +10,114 @@ struct SkyDriver {
     private let owner: NSRunningApplication
     private let app: AXUIElement
 
-    init() throws {
-        guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
-            throw Failure(503, "accessibility_required", "macOS has not granted this process Accessibility access.")
-        }
-        let candidates = NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID)
-        guard candidates.count == 1, let owner = candidates.first, !owner.isTerminated,
-              let actual = owner.bundleURL?.resolvingSymlinksInPath().path else {
-            throw Failure(503, "launcher_missing", "Open one instance of Skydive in text mode.")
-        }
-        let locations = [
+    private static var locations: [URL] {
+        [
             FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/skydive/Skydive.app"),
             URL(filePath: "/Applications/ChatGPT.app/Contents/Resources/Skydive.app"),
             URL(filePath: "/Applications/Codex.app/Contents/Resources/Skydive.app")
         ]
-        guard locations.contains(where: { $0.resolvingSymlinksInPath().path == actual }) else {
+    }
+
+    private static func checkAccess() throws {
+        guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
+            throw Failure(503, "accessibility_required", "macOS has not granted this process Accessibility access.")
+        }
+    }
+
+    private static var textMode: Bool {
+        let domain = bundleID as CFString
+        return CFPreferencesCopyAppValue("skydive.launcherInput" as CFString, domain) as? String == "text"
+            && CFPreferencesCopyAppValue("skydive.opensWithVoice" as CFString, domain) as? Bool != true
+    }
+
+    private static func verify(_ url: URL) throws {
+        // A job may never supply a path or arguments. Verify the OpenAI binary before opening it.
+        let rule = "anchor apple generic and identifier \"com.openai.sky.dive\" and certificate leaf[subject.OU] = \"2DC432GLL2\""
+        var code: SecStaticCode?
+        var requirement: SecRequirement?
+        let flags = SecCSFlags(rawValue: 0)
+        guard locations.contains(where: { $0.resolvingSymlinksInPath().path == url.resolvingSymlinksInPath().path }),
+              SecStaticCodeCreateWithPath(url as CFURL, flags, &code) == errSecSuccess, let code,
+              SecRequirementCreateWithString(rule as CFString, flags, &requirement) == errSecSuccess,
+              let requirement, SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess else {
+            throw Failure(503, "unknown_app", "Could not verify the installed Skydive app. No launch attempted.")
+        }
+    }
+
+    enum Plan {
+        case open(URL)
+        case reuse(SkyDriver)
+        case restart(SkyDriver)
+
+        @MainActor func connect() async throws -> SkyDriver {
+            try Task.checkCancellation()
+            switch self {
+            case .open(let url): return try await SkyDriver.openIfNeeded(url)
+            case .reuse(let driver): return driver
+            case .restart(let driver): return try await driver.freshSession()
+            }
+        }
+    }
+
+    static func plan(fresh: Bool) throws -> Plan {
+        try checkAccess()
+        let count = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).count
+        let action = try LaunchAction.resolve(instances: count, fresh: fresh, textMode: textMode)
+        if action == .open {
+            guard let url = locations.first(where: { FileManager.default.fileExists(atPath: $0.path) }) else {
+                throw Failure(503, "launcher_missing", "Install and configure Skydive in text mode first.")
+            }
+            try verify(url)
+            return .open(url)
+        }
+        let driver = try SkyDriver()
+        do { try driver.readiness() }
+        catch let issue as Failure where issue.code == "no_editor" || issue.code == "not_focused" {
+            // Preparation may reveal an empty, hidden composer. It never erases a draft.
+        }
+        return action == .restart ? .restart(driver) : .reuse(driver)
+    }
+
+    init() throws {
+        try Self.checkAccess()
+        let candidates = NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID)
+        if candidates.isEmpty { throw Failure(503, "not_running", "Skydive is closed. Use ripcord launch or submit a job.") }
+        guard candidates.count == 1, let owner = candidates.first, !owner.isTerminated, let url = owner.bundleURL else {
+            throw Failure(409, "multiple_instances", "Expected a single running Skydive instance.")
+        }
+        guard Self.locations.contains(where: { $0.resolvingSymlinksInPath().path == url.resolvingSymlinksInPath().path }) else {
             throw Failure(503, "unknown_app", "Skydive is not in a recognized installation location.")
         }
         self.owner = owner
         app = AXUIElementCreateApplication(owner.processIdentifier)
         AXUIElementSetMessagingTimeout(app, 0.65)
+    }
+
+    private static func openIfNeeded(_ url: URL) async throws -> SkyDriver {
+        if NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty {
+            try verify(url)
+            guard textMode else { throw Failure(409, "text_mode_required", "Skydive must open in text mode.") }
+            do { _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) }
+            catch { throw Failure(503, "launch_failed", "macOS could not launch Skydive.") }
+        }
+        // Wait for a real editor, not just an entry in the process list.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(150))
+            do {
+                let driver = try SkyDriver()
+                try driver.readiness()
+                return driver
+            } catch let issue as Failure where ["not_running", "unknown_state", "no_editor", "not_focused"].contains(issue.code) {
+                continue
+            }
+        }
+        throw Failure(503, "launch_incomplete", "Skydive did not expose an idle, focused text field in time.")
+    }
+
+    func showOnly() async throws {
+        try await showComposer()
+        _ = try inspect()
     }
 
     private func value(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
@@ -151,12 +240,14 @@ struct SkyDriver {
 
     /// Opt-in per request. Never close an unreadable, occupied, or busy composer.
     /// Launch normally, without changing any preference or passing private arguments.
-    func freshSession() async throws -> SkyDriver {
+    private func freshSession() async throws -> SkyDriver {
+        guard let url = owner.bundleURL else { throw Failure(503, "unknown_app", "Missing Skydive bundle.") }
+        try Self.verify(url)
         try await showComposer()
         _ = try inspect()
         try await Task.sleep(for: .milliseconds(160))
         try Task.checkCancellation()
-        guard let url = owner.bundleURL, try draft(inspect()) == "", owner.terminate() else {
+        guard Self.textMode, try draft(inspect()) == "", owner.terminate() else {
             throw Failure(409, "relaunch_refused", "Could not safely reopen Skydive.")
         }
         // Once quit has been requested, always attempt to restore the app even on cancellation.
@@ -166,14 +257,7 @@ struct SkyDriver {
                 try await Task.sleep(for: .milliseconds(100))
             }
             guard owner.isTerminated else { throw Failure(409, "quit_timeout", "Skydive did not quit. Nothing was forced.") }
-            if NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).isEmpty {
-                _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
-            }
-            for _ in 0..<60 {
-                try await Task.sleep(for: .milliseconds(150))
-                if let driver = try? SkyDriver(), (try? driver.readiness()) != nil { return driver }
-            }
-            throw Failure(503, "relaunch_incomplete", "Skydive reopened without an idle, focused text field.")
+            return try await Self.openIfNeeded(url)
         }
         return try await reopen.value
     }

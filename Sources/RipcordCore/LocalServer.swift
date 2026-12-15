@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 public final class LocalServer {
-    public typealias Handler = @MainActor @Sendable (Request) -> Response
+    public typealias Handler = @MainActor @Sendable (Request) async -> Response
 
     private let root: URL
     private let lock: Int32

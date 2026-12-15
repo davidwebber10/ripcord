@@ -31,7 +31,7 @@ The example opens Calculator, tests decimal arithmetic, and returns a report to 
 
 You need a Mac running macOS 15 or later, a Swift 6.2+ toolchain with the macOS SDK, and a working Skydive installation. The CLI uses the standard library in `/usr/bin/python3`. The Swift package has no third-party dependencies.
 
-1. Open Skydive and confirm you can type a request. Leave it idle in text mode with an empty composer.
+1. Set up Skydive once and confirm it opens in text mode. After that, it can be fully closed when you start a job.
 2. Clone this project and build the app.
 
 ```sh
@@ -40,7 +40,7 @@ cd ripcord
 ./scripts/build.sh
 ./scripts/install.sh
 export PATH="$HOME/.local/bin:$PATH"
-ripcord start
+ripcord launch
 ```
 
 3. Check `ripcord status`. A ready launcher or `fresh_session_available: true` is a good starting point. If you see `accessibility_required`, use **Set up Accessibility…** in Ripcord’s menu. Only you can grant that permission in macOS. Finder and a terminal can have different permissions.
@@ -56,7 +56,10 @@ The installer links the app into `~/Applications` and the client into `~/.local/
 
 ### Choosing a session
 
-- Use **`--fresh`** for repeatable, independent tests. Ripcord checks that the composer is empty and Skydive is idle, then requests a normal quit and relaunch. This resets the current Skydive session. Ripcord never forces a quit.
+- **`ripcord launch`** opens Ripcord and Skydive without sending a prompt. You can also choose **Open Skydive** from the paper-plane menu. If Skydive is already open, its current session stays intact.
+- **`ripcord run` and `ripcord submit`** start both apps as needed. A closed Skydive launches once even if the request specifies `--fresh`. Status checks have no launch side effects.
+
+- Use **`--fresh`** for repeatable, independent tests. Ripcord checks that the composer is empty and Skydive is idle, then requests a normal quit and relaunch if it was already open. This resets the current Skydive session. Ripcord never forces a quit.
 - Omit it to keep the current session. A collapsed composer can report focus without accepting keyboard input. Ripcord will report a failed or unconfirmed job if it cannot verify the handoff.
 
 ## Write a good brief
@@ -107,7 +110,8 @@ The model writes the brief and calls the same client available in your terminal.
 
 | Need | Command |
 | --- | --- |
-| Check or start the local service | `ripcord start` |
+| Open both apps without a job | `ripcord launch` |
+| Check or start only the local service | `ripcord start` |
 | Check launcher state and active job | `ripcord status` |
 | Submit without waiting | `ripcord submit examples/recovery.json --fresh` |
 | Read the current state | `ripcord get JOB_ID` |
@@ -154,7 +158,10 @@ This uses the installed Skydive interface. It depends on its English accessibili
 
 | What you see | What to do |
 | --- | --- |
-| `launcher_missing` | Open a single supported Skydive installation in text mode. |
+| `not_running` | Skydive is closed. Launch it or submit a job to open it. |
+| `text_mode_required` | Use Skydive in text mode once. Ripcord will not switch your input settings. |
+| `launcher_missing` or `unknown_app` | Check the signed Skydive installation in `~/.codex/skydive/` or inside ChatGPT or Codex in Applications. |
+| `multiple_instances` | Leave only one copy of Skydive running. |
 | `not_focused` or `no_editor` | Open the empty composer. For an independent test, use `--fresh`. |
 | `draft_present` | Finish or remove your own draft. Ripcord leaves it intact. |
 | `busy` or `skydive_busy` | Wait for the active task to finish. No second job was queued. |

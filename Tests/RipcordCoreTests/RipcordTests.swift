@@ -148,3 +148,19 @@ private func folder() -> URL {
     #expect(throws: Failure.self) { try server.start { _ in .markdown("should not start") } }
     #expect(try Data(contentsOf: path) == bytes("unrelated file"))
 }
+
+@Test func coldStartupIsAlreadyFresh() throws {
+    #expect(try LaunchAction.resolve(instances: 0, fresh: false, textMode: true) == .open)
+    #expect(try LaunchAction.resolve(instances: 0, fresh: true, textMode: true) == .open)
+}
+
+@Test func launchPreservesExistingSessionByDefault() throws {
+    #expect(try LaunchAction.resolve(instances: 1, fresh: false, textMode: true) == .reuse)
+    #expect(try LaunchAction.resolve(instances: 1, fresh: true, textMode: true) == .restart)
+}
+
+@Test func unsafeStartsAreBlocked() {
+    #expect(throws: Failure.self) { try LaunchAction.resolve(instances: 2, fresh: false, textMode: true) }
+    #expect(throws: Failure.self) { try LaunchAction.resolve(instances: 0, fresh: true, textMode: false) }
+    #expect(throws: Failure.self) { try LaunchAction.resolve(instances: 1, fresh: true, textMode: false) }
+}

@@ -8,6 +8,7 @@ final class Coordinator {
     private var worker: Task<Void, Never>?
     private var window: ReportWindow?
     private(set) var paused = false
+    private(set) var launching = false
     var onChange: () -> Void = {}
     var currentJob: Ticket? { current.flatMap { journal.find($0)?.ticket } }
     private(set) var message = "Ready for a job"
@@ -16,7 +17,7 @@ final class Coordinator {
 
     private struct Health: Encodable {
         let name = "Ripcord"
-        let version = "1.0"
+        let version = "1.1"
         let transport = "local_socket"
         let paused: Bool
         let activeJob: String?
@@ -29,6 +30,7 @@ final class Coordinator {
 
     private func health() -> Response {
         var state = Health(paused: paused, activeJob: current)
+        if launching { state.launcher = "launching"; return .json(state) }
         if current != nil { state.launcher = "occupied"; return .json(state) }
         do {
             try SkyDriver().readiness()
@@ -36,6 +38,15 @@ final class Coordinator {
         } catch let issue as Failure {
             state.launcher = issue.code
             state.detail = issue.message
+            if issue.code == "not_running" {
+                do {
+                    _ = try SkyDriver.plan(fresh: false)
+                    state.freshSessionAvailable = !paused
+                } catch let unavailable as Failure {
+                    state.launcher = unavailable.code
+                    state.detail = unavailable.message
+                } catch { state.launcher = "unknown" }
+            }
             if issue.code == "not_focused" {
                 state.freshSessionAvailable = !paused
                 state.detail = "Skydive is idle. Use --fresh to begin a new session."
@@ -45,9 +56,38 @@ final class Coordinator {
         return .json(state)
     }
 
-    func handle(_ request: Request) -> Response {
+    private func requireFreeDesktop() throws {
+        guard !paused else { throw Failure(503, "paused", "Requests are paused in Ripcord.") }
+        guard current == nil, !launching else {
+            throw Failure(409, "busy", "The desktop is reserved. No additional request was queued.")
+        }
+    }
+
+    func launchSkydive() async throws {
+        try requireFreeDesktop()
+        let plan = try SkyDriver.plan(fresh: false)
+        launching = true
+        message = "Opening Skydive…"
+        onChange()
+        defer { launching = false; onChange() }
+        do {
+            let driver = try await plan.connect()
+            try await driver.showOnly()
+            message = "Skydive is open"
+        } catch {
+            message = "Could not open Skydive"
+            throw error
+        }
+    }
+
+    func handle(_ request: Request) async -> Response {
         do {
             if request.method == "GET", request.path == "/v1/status" { return health() }
+            if request.method == "POST", request.path == "/v1/skydive/launch" {
+                guard request.body.isEmpty else { throw Failure(400, "unexpected_body", "The launch route takes no arguments.") }
+                try await launchSkydive()
+                return health()
+            }
             if request.method == "POST", request.path == "/v1/jobs" {
                 let brief = try Brief.read(request.body)
                 if let existing = try journal.existing(key: request.key, brief: brief) { return .json(existing.ticket) }
@@ -74,13 +114,8 @@ final class Coordinator {
     }
 
     private func start(_ brief: Brief, key: String?) throws -> Ticket {
-        guard !paused else { throw Failure(503, "paused", "Requests are paused in Ripcord.") }
-        guard current == nil else { throw Failure(409, "busy", "Another job is in progress. No job was queued.") }
-        let driver = try SkyDriver()
-        do { try driver.readiness() }
-        catch let issue as Failure where issue.code == "no_editor" || issue.code == "not_focused" {
-            // Preparing a job can open a hidden composer or request focus for an empty one.
-        }
+        try requireFreeDesktop()
+        let plan = try SkyDriver.plan(fresh: brief.freshSession)
         let job = try Receipt(brief: brief, key: key)
         try journal.put(job)
         let ticket = job.ticket
@@ -88,16 +123,16 @@ final class Coordinator {
         message = "Preparing \(ticket.code)"
         onChange()
         worker = Task { [weak self] in
-            await self?.run(driver: driver, brief: brief, ticket: ticket)
+            await self?.run(plan: plan, brief: brief, ticket: ticket)
         }
         return ticket
     }
 
-    private func run(driver initial: SkyDriver, brief: Brief, ticket: Ticket) async {
+    private func run(plan: SkyDriver.Plan, brief: Brief, ticket: Ticket) async {
         let id = ticket.id
         var attempted = false
         do {
-            let driver = brief.freshSession ? try await initial.freshSession() : initial
+            let driver = try await plan.connect()
             try Task.checkCancellation()
             let prompt = brief.prompt(code: ticket.code)
             try await driver.send(prompt) { !Task.isCancelled && self.current == id }

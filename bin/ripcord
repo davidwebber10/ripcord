@@ -108,6 +108,7 @@ def main():
     parser = argparse.ArgumentParser(description="Submit a local desktop test to Skydive and read its report.")
     commands = parser.add_subparsers(dest="cmd", required=True)
     commands.add_parser("start", help="Open Ripcord for this Mac session without a login item")
+    commands.add_parser("launch", help="Open Ripcord and Skydive without submitting a job")
     commands.add_parser("serve", help="Run the same Swift app in the foreground")
     commands.add_parser("status", help="Check the local service and launcher")
     for cmd in ("get", "report", "wait", "cancel"):
@@ -133,6 +134,9 @@ def main():
         raise ValueError("The output file already exists. Choose a new file.")
     if a.cmd == "start":
         display(start())
+    elif a.cmd == "launch":
+        start()
+        display(call("POST", "skydive/launch"))
     elif a.cmd == "serve":
         os.execv(str(BINARY), [str(BINARY)])
     elif a.cmd == "status":
@@ -158,6 +162,7 @@ def main():
             raise ValueError("A task-only job has no report.")
         key = a.key or str(uuid.uuid4())
         print(f"Request key {key}", file=sys.stderr, flush=True)
+        start()
         ticket = call("POST", "jobs", json.dumps(job).encode(), key)
         if a.cmd == "run":
             return wait(ticket, out)
