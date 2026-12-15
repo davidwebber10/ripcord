@@ -1,0 +1,192 @@
+#!/usr/bin/python3
+"""Local HTTP client for Ripcord. The Swift app owns the job lifecycle."""
+import argparse
+import http.client
+import json
+import os
+import subprocess
+from pathlib import Path
+import socket
+import sys
+import time
+import uuid
+
+PROJECT = Path(__file__).resolve().parents[1]
+BINARY = PROJECT / "dist" / "Ripcord.app" / "Contents" / "MacOS" / "Ripcord"
+SOCKET = Path.home() / ".ripcord" / "api.sock"
+ACTIVE = ("starting", "running")
+
+
+class Local(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(15)
+        self.sock.connect(str(SOCKET))
+
+
+def call(method, route, data=None, key=None):
+    client = Local("localhost")
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Idempotency-Key"] = key
+    try:
+        client.request(method, "/v1/" + route, body=data, headers=headers)
+        response = client.getresponse()
+        payload = response.read().decode("utf-8")
+        if response.status >= 400:
+            raise ValueError(payload)
+        if response.getheader("Content-Type", "").startswith("text/markdown"):
+            return payload
+        return json.loads(payload)
+    finally:
+        client.close()
+
+
+def text(path):
+    return sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
+
+
+def job_id(value):
+    try:
+        return str(uuid.UUID(value))
+    except ValueError:
+        raise argparse.ArgumentTypeError("Expected a job UUID") from None
+
+
+def save(body, destination):
+    if not destination:
+        sys.stdout.write(body)
+        return
+    with Path(destination).expanduser().open("x", encoding="utf-8") as out:
+        out.write(body)
+
+
+def display(obj):
+    print(json.dumps(obj, ensure_ascii=False, indent=2))
+
+
+def wait(ticket, out):
+    identifier = ticket["id"]
+    route = "jobs/" + identifier
+    print(f"Ripcord job {identifier}", file=sys.stderr, flush=True)
+    last = ""
+    while ticket["state"] in ACTIVE:
+        if last != ticket["state"]:
+            last = ticket["state"]
+            print(last, file=sys.stderr, flush=True)
+        time.sleep(1)
+        ticket = call("GET", route)
+    if ticket["state"] == "completed":
+        save(call("GET", route + "/report"), out)
+        return 0
+    display(ticket)
+    return 0 if ticket["state"] == "submitted" else 2
+
+
+def start():
+    try:
+        return call("GET", "status")
+    except (ConnectionRefusedError, FileNotFoundError):
+        pass
+    if not BINARY.is_file():
+        raise ValueError(f"Build Ripcord first with {PROJECT}/scripts/build.sh")
+    child = subprocess.Popen([str(BINARY)], cwd=PROJECT, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True, close_fds=True)
+    for _ in range(60):
+        time.sleep(0.1)
+        try:
+            return call("GET", "status")
+        except (ConnectionRefusedError, FileNotFoundError):
+            if child.poll() is not None:
+                break
+    raise ValueError("Ripcord did not start. Use ripcord serve in the foreground for diagnostics.")
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description="Submit a local desktop test to Skydive and read its report.")
+    commands = parser.add_subparsers(dest="cmd", required=True)
+    commands.add_parser("start", help="Open Ripcord for this Mac session without a login item")
+    commands.add_parser("serve", help="Run the same Swift app in the foreground")
+    commands.add_parser("status", help="Check the local service and launcher")
+    for cmd in ("get", "report", "wait", "cancel"):
+        p = commands.add_parser(cmd)
+        p.add_argument("id", type=job_id)
+        if cmd in ("report", "wait"):
+            p.add_argument("--out", help="Write a new Markdown file without overwriting one")
+    for cmd in ("submit", "run"):
+        p = commands.add_parser(cmd, help="Send a job" + (" and wait" if cmd == "run" else ""))
+        p.add_argument("file", help="Instructions in a text file, JSON job file, or - for standard input")
+        p.add_argument("--json", action="store_true", help="Parse input as job JSON, also automatic for .json files")
+        p.add_argument("--format", help="Path to a report format or rubric")
+        p.add_argument("--title", help="Short title for the job")
+        p.add_argument("--task", action="store_true", help="Ask for an action only. Does not collect a report.")
+        p.add_argument("--fresh", action="store_true", help="Reopen an idle, empty Skydive for this task")
+        p.add_argument("--timeout", type=int, help="Seconds to wait for a report (30–3600)")
+        p.add_argument("--key", help="A stable, unique idempotency key for this request")
+        if cmd == "run":
+            p.add_argument("--out", help="Save the report in a new Markdown file")
+    a = parser.parse_args()
+    out = getattr(a, "out", None)
+    if out and Path(out).expanduser().exists():
+        raise ValueError("The output file already exists. Choose a new file.")
+    if a.cmd == "start":
+        display(start())
+    elif a.cmd == "serve":
+        os.execv(str(BINARY), [str(BINARY)])
+    elif a.cmd == "status":
+        display(call("GET", "status"))
+    elif a.cmd in ("submit", "run"):
+        raw = text(a.file)
+        job = json.loads(raw) if a.json or a.file.endswith(".json") else {"instructions": raw}
+        if not isinstance(job, dict):
+            raise ValueError("The JSON job must be an object.")
+        if a.format:
+            if a.file == a.format == "-":
+                raise ValueError("Use standard input for only one file.")
+            job["report_format"] = text(a.format)
+        if a.title:
+            job["title"] = a.title
+        if a.fresh:
+            job["fresh_session"] = True
+        if a.task:
+            job["mode"] = "task"
+        if a.timeout is not None:
+            job["timeout_seconds"] = a.timeout
+        if out and job.get("mode") == "task":
+            raise ValueError("A task-only job has no report.")
+        key = a.key or str(uuid.uuid4())
+        print(f"Request key {key}", file=sys.stderr, flush=True)
+        ticket = call("POST", "jobs", json.dumps(job).encode(), key)
+        if a.cmd == "run":
+            return wait(ticket, out)
+        display(ticket)
+    else:
+        route = "jobs/" + a.id
+        if a.cmd == "cancel":
+            display(call("POST", route + "/cancel"))
+        elif a.cmd == "report":
+            save(call("GET", route + "/report"), out)
+        elif a.cmd == "wait":
+            return wait(call("GET", route), out)
+        else:
+            display(call("GET", route))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("Stopped watching. A submitted job may still be running.", file=sys.stderr)
+        sys.exit(130)
+    except (ConnectionRefusedError, FileNotFoundError) as exc:
+        if exc.filename:
+            print(str(exc), file=sys.stderr)
+        else:
+            print("Ripcord is unavailable. Start the local Ripcord app.", file=sys.stderr)
+        sys.exit(1)
+    except (ValueError, OSError, http.client.HTTPException, RecursionError) as exc:
+        print(exc, file=sys.stderr)
+        sys.exit(1)

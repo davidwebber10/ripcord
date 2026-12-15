@@ -1,0 +1,7 @@
+{
+  "mode": "report",
+  "title": "Calculator · Arithmetic and recall",
+  "instructions": "Use only Calculator and this Ripcord window. In Calculator, start a fresh calculation and multiply 736 by 19. Record the displayed result. Without clearing it, subtract 84 and press equals. Record the new result. Leave Calculator showing the final expression for verification. Return here, type your findings in Report and click Save report.",
+  "report_format": "Start with the heading “## Maple check”. Include one Markdown bullet for each operation with the expression and the displayed result. End with a verdict of Pass, Fail or Blocked and explain briefly. Do not invent results you didn't see.",
+  "timeout_seconds": 180
+}

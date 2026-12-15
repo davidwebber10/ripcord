@@ -1,0 +1,7 @@
+{
+  "mode": "report",
+  "title": "Calculator · Error recovery",
+  "instructions": "Use the macOS Calculator only, then return to Ripcord. Start a new calculation, enter 9 ÷ 0 and press equals. Note exactly what the display says. Clear the error, enter 214 × 56 and press equals. Leave this final result on screen. Come back to this window, fill in Report, and click Save report.",
+  "report_format": "Use the heading “## Recovery check”. For each step include the input, observed display and outcome. Call out any difficulty recovering and identify any step you couldn't verify.",
+  "timeout_seconds": 180
+}

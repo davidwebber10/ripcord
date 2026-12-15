@@ -1,0 +1,6 @@
+{
+  "id": "ripcord",
+  "name": "Ripcord",
+  "description": "Run a user-requested Skydive desktop test and collect a local Markdown report from this Mac.",
+  "version": "1.0.0"
+}

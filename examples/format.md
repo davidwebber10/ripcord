@@ -1,0 +1,1 @@
+Use the Markdown heading “## Decimal precision”. Include both calculations, with the exact value you observed for each. Explain whether Calculator preserved the decimal part and mention anything you could not check.

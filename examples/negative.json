@@ -1,0 +1,8 @@
+{
+  "title": "Calculator · Sign and decimals",
+  "mode": "report",
+  "fresh_session": true,
+  "timeout_seconds": 180,
+  "instructions": "Use only macOS Calculator and Ripcord. Clear Calculator, enter 48.5, and use the ± button to change the sign. Inspect the displayed number. Add 8.75 and press equals. Leave Calculator showing this result. Return to this window, enter the report, and click Save report.",
+  "report_format": "Start with the Markdown heading “## Sign check”. Use a short table with columns Step, Expected, Observed and Verdict. Include the actual display for both checks. Note any blocked step rather than guessing."
+}
